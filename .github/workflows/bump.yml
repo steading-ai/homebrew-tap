@@ -85,7 +85,9 @@ jobs:
         if: steps.release.outputs.current != 'true'
         env:
           TAG: ${{ steps.release.outputs.tag }}
-        run: scripts/render-mill "${TAG#v}" release/SHA256SUMS > Formula/mill.rb
+        run: |
+          mkdir -p Formula
+          scripts/render-mill "${TAG#v}" release/SHA256SUMS > Formula/mill.rb
 
       - name: Install and test it
         if: steps.release.outputs.current != 'true'
