@@ -1,7 +1,36 @@
-// Renovate manages only the GitHub Actions in .github/workflows, their lockfile
-// actions.lock, and the gh-actions-lock release the actions-lock workflow installs.
+// Renovate manages the tools in mise.toml with their lockfile mise.lock, the
+// hk release hk.pkl names, the GitHub Actions in .github/workflows with their
+// lockfile actions.lock, and the gh-actions-lock release the actions-lock
+// workflow installs.
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: ["github>ivy/renovate-config"],
-  enabledManagers: ["github-actions", "custom.regex"],
+  enabledManagers: ["github-actions", "mise", "custom.regex"],
+
+  // https://docs.renovatebot.com/modules/manager/regex/
+  customManagers: [
+    {
+      description: "The hk release hk.pkl takes its schema from, which is the one mise.toml installs",
+      customType: "regex",
+      managerFilePatterns: ["/^hk\\.pkl$/"],
+      matchStrings: [
+        "package://github\\.com/jdx/hk/releases/download/v(?<currentValue>[^/]+)/",
+        "/hk@(?<currentValue>[^#]+)#/",
+      ],
+      depNameTemplate: "hk",
+      packageNameTemplate: "jdx/hk",
+      datasourceTemplate: "github-releases",
+      extractVersionTemplate: "^v(?<version>.+)$",
+    },
+  ],
+
+  packageRules: [
+    {
+      description: "mise.toml writes a version without the v its GitHub tag carries",
+      matchManagers: ["mise"],
+      matchDatasources: ["github-releases", "github-tags"],
+      // https://docs.renovatebot.com/configuration-options/#extractversion
+      extractVersion: "^v?(?<version>.+)$",
+    },
+  ],
 }

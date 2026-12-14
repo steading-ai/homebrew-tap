@@ -11,8 +11,8 @@
 set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
-  echo "usage: $0 <version> <SHA256SUMS> [base-url]" >&2
-  exit 2
+	echo "usage: $0 <version> <SHA256SUMS> [base-url]" >&2
+	exit 2
 fi
 
 version="$1"
@@ -20,16 +20,20 @@ sums="$2"
 base="${3:-https://github.com/steading-ai/mill/releases/download/v$version}"
 
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-  { echo "$0: $version is not a plain X.Y.Z" >&2; exit 1; }
+	{
+		echo "$0: $version is not a plain X.Y.Z" >&2; exit 1
+	}
 
 # The sum SHA256SUMS lists for one platform's archive, or a failure naming
 # the archive it lacks.
 sum() {
-  local archive="mill_${version}_$1.tar.gz" found
-  found="$(awk -v file="$archive" '$2 == file { print $1 }' "$sums")"
-  [[ "$found" =~ ^[0-9a-f]{64}$ ]] ||
-    { echo "$0: $sums lists no sum for $archive" >&2; exit 1; }
-  printf '%s' "$found"
+	local archive="mill_${version}_$1.tar.gz" found
+	found="$(awk -v file="$archive" '$2 == file { print $1 }' "$sums")"
+	[[ "$found" =~ ^[0-9a-f]{64}$ ]] ||
+		{
+			echo "$0: $sums lists no sum for $archive" >&2; exit 1
+		}
+	printf '%s' "$found"
 }
 
 darwin_arm64="$(sum darwin_arm64)"
