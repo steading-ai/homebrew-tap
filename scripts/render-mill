@@ -47,6 +47,9 @@ class Mill < Formula
   version "$version"
   license "ISC"
 
+  # The worker spawns its sidecar with node.
+  depends_on "node"
+
   on_macos do
     on_arm do
       url "$base/mill_${version}_darwin_arm64.tar.gz"
@@ -68,9 +71,6 @@ class Mill < Formula
       sha256 "$linux_amd64"
     end
   end
-
-  # The worker spawns its sidecar with node.
-  depends_on "node"
 
   # The sidecar's dependencies hold the Claude Agent SDK's native command,
   # which runs as it was built.
@@ -101,11 +101,13 @@ class Mill < Formula
 
     # The sidecar starts under Homebrew's node and answers harness.v1,
     # refusing a request that starts nothing.
-    reply = pipe_output("#{Formula["node"].opt_bin}/node #{libexec}/sidecar/dist/main.js", "{}")
+    reply = pipe_output("#{formula_opt_bin("node")}/node #{libexec}/sidecar/dist/main.js", "{}")
     assert_match "EXIT_REASON_REFUSED", reply
 
     # The SDK's native command for this platform runs.
-    platform = "#{OS.mac? ? "darwin" : "linux"}-#{Hardware::CPU.arm? ? "arm64" : "x64"}"
+    os = OS.mac? ? "darwin" : "linux"
+    arch = Hardware::CPU.arm? ? "arm64" : "x64"
+    platform = "#{os}-#{arch}"
     claude = libexec/"sidecar/node_modules/@anthropic-ai/claude-agent-sdk-#{platform}/claude"
     assert_predicate claude, :executable?
     assert_match(/\\d+\\.\\d+\\.\\d+/, shell_output("#{claude} --version"))
