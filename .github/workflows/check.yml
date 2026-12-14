@@ -1,0 +1,37 @@
+# Installs and tests every formula a pull request or a push to main
+# carries, on Linux. No macOS runner checks them: mill's darwin archives
+# ship unverified (steading-ai/mill docs/adrs/019-releases.md, decision 5).
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mill:
+    name: mill (linux x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # Until the first bump there is no formula to check.
+      - name: Install and test Formula/mill.rb
+        run: |
+          if test -f Formula/mill.rb; then
+            scripts/check-mill
+          else
+            echo "No Formula/mill.rb yet: bump.yml writes it from mill's first release."
+          fi

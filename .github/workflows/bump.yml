@@ -1,0 +1,103 @@
+# Moves Formula/mill.rb to mill's newest release, and only once that
+# release's archives have verified: the release is GitHub's immutable one,
+# each archive is the asset it published, and each was attested by mill's
+# release workflow at the release's tag on a GitHub-hosted runner. The
+# formula is then installed and tested, as check.yml would, before it is
+# pushed: a push made with this job's token starts no other workflow.
+#
+# mill's release never writes here; this repository pulls, as
+# pkgs.stead.ing does for rpms (steading-ai/mill docs/adrs/019-releases.md).
+name: bump
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The mill release to render, such as v0.2.0. Defaults to the newest.
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: bump
+  cancel-in-progress: false
+
+jobs:
+  mill:
+    name: mill
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # push the new formula to main
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: steading-ai/mill
+      SIGNER: steading-ai/mill/.github/workflows/release.yml
+      WANT: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Choose the release
+        id: release
+        run: |
+          tag="$WANT"
+          if test -z "$tag"; then
+            tag="$(gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 1000 \
+              --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            { echo "::error::$REPO has no plain vX.Y.Z release${tag:+ named $tag}"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          current="$(sed -nE 's/^  version "([^"]+)"$/\1/p' Formula/mill.rb 2>/dev/null || true)"
+          if test "v$current" = "$tag"; then
+            echo "Formula/mill.rb is already $tag."
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the archives, and verify each against the release and its attestation
+        if: steps.release.outputs.current != 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir release && cd release
+          gh release download "$TAG" --repo "$REPO" --pattern 'mill_*.tar.gz' --pattern SHA256SUMS
+          gh release verify "$TAG" --repo "$REPO"
+          gh release verify-asset "$TAG" SHA256SUMS --repo "$REPO"
+          sha256sum --check --strict --ignore-missing SHA256SUMS
+          for platform in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do
+            archive="mill_${version}_${platform}.tar.gz"
+            test -f "$archive" || { echo "::error::$TAG has no $archive"; exit 1; }
+            gh release verify-asset "$TAG" "$archive" --repo "$REPO"
+            gh attestation verify "$archive" --repo "$REPO" \
+              --signer-workflow "$SIGNER" --source-ref "refs/tags/$TAG" \
+              --deny-self-hosted-runners
+          done
+
+      - name: Render the formula
+        if: steps.release.outputs.current != 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: scripts/render-mill "${TAG#v}" release/SHA256SUMS > Formula/mill.rb
+
+      - name: Install and test it
+        if: steps.release.outputs.current != 'true'
+        run: scripts/check-mill
+
+      - name: Push it to main
+        if: steps.release.outputs.current != 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/mill.rb
+          git commit -m "mill ${TAG#v}"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
