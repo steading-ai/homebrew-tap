@@ -1,6 +1,7 @@
-# Installs and tests every formula a pull request or a push to main
-# carries, on Linux. No macOS runner checks them: mill's darwin archives
-# ship unverified (steading-ai/mill docs/adrs/019-releases.md, decision 5).
+# Lints the workflows and scripts, and installs and tests every formula a
+# pull request or a push to main carries, on Linux. No macOS runner checks
+# them: mill's darwin archives ship unverified (steading-ai/mill
+# docs/adrs/019-releases.md, decision 5).
 name: check
 
 on:
@@ -16,6 +17,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # Every tool comes from mise.toml, at the version a developer runs.
+      - uses: jdx/mise-action@v5.6.0
+        with:
+          cache: false
+      - name: Lint
+        run: hk check --all
+
   mill:
     name: mill (linux x86_64)
     runs-on: ubuntu-latest
