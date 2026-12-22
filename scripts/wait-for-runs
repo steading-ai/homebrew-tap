@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Waits until each named workflow's pull_request run on one commit has
+# succeeded, and fails as soon as one ends any other way. The caller bounds
+# the wait: a run that never starts is waited for like one still going.
+#
+# usage: GH_REPO=<owner/repo> scripts/wait-for-runs <sha> <workflow.yml>...
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+	echo "usage: $0 <sha> <workflow.yml>..." >&2
+	exit 2
+fi
+
+sha="$1"
+shift
+
+for workflow in "$@"; do
+	echo "Waiting for $workflow on $sha."
+	while true; do
+		# A failed request is retried, like a run that has not started.
+		run="$(gh run list --workflow "$workflow" --commit "$sha" --event pull_request --limit 1 \
+			--json status,conclusion,url --jq '.[] | [.status, .conclusion, .url] | join(" ")' || true)"
+		case "$run" in
+		"completed success "*)
+			echo "$workflow passed: ${run##* }"
+			break
+			;;
+		"completed "*)
+			echo "::error::$workflow did not pass: ${run##* }"
+			exit 1
+			;;
+		esac
+		sleep 15
+	done
+done
