@@ -151,7 +151,10 @@ jobs:
             --jq 'map(select(.isCrossRepository | not))[0].number // empty')"
           if test -z "$number"; then
             url="$(gh pr create --head "$branch" --base main --title "$title" \
-              --body "Moves \`Formula/mill.rb\` to [mill $TAG](https://github.com/$REPO/releases/tag/$TAG), whose archives verified against the release and its attestations in [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). The run merges this once its checks pass.")"
+              --body "Moves \`Formula/mill.rb\` to [mill $TAG](https://github.com/$REPO/releases/tag/$TAG), whose archives verified against the release and its attestations in [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). The run merges this once its checks pass.")" || {
+              echo "::error::$branch is pushed, but its pull request was not opened. If GitHub refused it, check that the bump App's installation has Pull requests: write (README.md, The bump GitHub App)."
+              exit 1
+            }
             number="${url##*/}"
           fi
           echo "Pull request #$number is at $sha."
