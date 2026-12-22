@@ -2,8 +2,15 @@
 # release's archives have verified: the release is GitHub's immutable one,
 # each archive is the asset it published, and each was attested by mill's
 # release workflow at the release's tag on a GitHub-hosted runner. The
-# formula is then installed and tested, as check.yml would, before it is
-# pushed: a push made with this job's token starts no other workflow.
+# formula is then installed and tested, as check.yml would, and squash-merged
+# through a pull request once check.yml and actions-lock.yml pass on it. If
+# one fails, the pull request stays open for a person, and the next run
+# replaces its commit and tries again.
+#
+# The pull request is the bump GitHub App's, not this job's token's: runs
+# for a pull request that GITHUB_TOKEN opens wait for a person's approval.
+# https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs
+# README.md has the App's setup.
 #
 # mill's release never writes here; this repository pulls, as
 # pkgs.stead.ing does for rpms (steading-ai/mill docs/adrs/019-releases.md).
@@ -29,9 +36,10 @@ jobs:
   mill:
     name: mill
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 80 # 30 to verify and test, 45 to wait for the checks
     permissions:
-      contents: write # push the new formula to main
+      contents: read
+      actions: read # follow the pull request's runs
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: steading-ai/mill
@@ -41,6 +49,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # tell a bump branch's own commits from main's
 
       - name: Choose the release
         id: release
@@ -93,13 +102,93 @@ jobs:
         if: steps.release.outputs.current != 'true'
         run: scripts/check-mill
 
-      - name: Push it to main
+      # A token lasts an hour, which the steps below fit within.
+      - name: Get the App's token
         if: steps.release.outputs.current != 'true'
+        id: app
+        uses: actions/create-github-app-token@v3.5.0
+        with:
+          client-id: ${{ vars.TAP_BUMP_CLIENT_ID }}
+          private-key: ${{ secrets.TAP_BUMP_PRIVATE_KEY }}
+          permission-contents: write # push the branch, and merge
+          permission-pull-requests: write
+
+      - name: Open a pull request, or update the one an earlier run left
+        if: steps.release.outputs.current != 'true'
+        id: pr
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
+          set -euo pipefail
+          title="mill ${TAG#v}"
+          branch="bump/mill-${TAG#v}"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          bot="41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Only this workflow's own commits are replaced, never a person's.
+          old="$(git ls-remote "$remote" "refs/heads/$branch" | cut -f 1)"
+          if test -n "$old"; then
+            git fetch --quiet "$remote" "$old"
+            authors="$(git log --format=%ae "origin/main..$old")"
+            if grep -qvxF "$bot" <<< "${authors:-$bot}"; then
+              echo "::error::$branch has commits this workflow did not make. Merge its pull request, or delete the branch."
+              exit 1
+            fi
+          fi
+
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "$bot"
+          git switch --quiet --create "$branch" origin/main
           git add Formula/mill.rb
-          git commit -m "mill ${TAG#v}"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          git commit -m "$title"
+          sha="$(git rev-parse HEAD)"
+          git push --force-with-lease="refs/heads/$branch:$old" "$remote" "HEAD:refs/heads/$branch"
+
+          # A fork's branch can carry the same name.
+          number="$(gh pr list --head "$branch" --base main --state open --json number,isCrossRepository \
+            --jq 'map(select(.isCrossRepository | not))[0].number // empty')"
+          if test -z "$number"; then
+            url="$(gh pr create --head "$branch" --base main --title "$title" \
+              --body "Moves \`Formula/mill.rb\` to [mill $TAG](https://github.com/$REPO/releases/tag/$TAG), whose archives verified against the release and its attestations in [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). The run merges this once its checks pass.")" || {
+              echo "::error::$branch is pushed, but its pull request was not opened. If GitHub refused it, check that the bump App's installation has Pull requests: write (README.md, The bump GitHub App)."
+              exit 1
+            }
+            number="${url##*/}"
+          fi
+          echo "Pull request #$number is at $sha."
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # The wait is on whole workflows, so it covers every job they have.
+      - name: Wait for its checks
+        if: steps.release.outputs.current != 'true'
+        timeout-minutes: 45
+        env:
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ steps.pr.outputs.sha }}
+        run: scripts/wait-for-runs "$SHA" check.yml actions-lock.yml
+
+      - name: Merge it
+        if: steps.release.outputs.current != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+          SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          # GitHub can take a moment to count checks that have just finished.
+          for _ in 1 2 3 4 5 6; do
+            if gh pr merge "$NUMBER" --repo "$GH_REPO" --squash --match-head-commit "$SHA" --delete-branch; then
+              exit 0
+            fi
+            # A merge that went through can still fail to delete its branch.
+            if test "$(gh pr view "$NUMBER" --json state --jq .state)" = MERGED; then
+              echo "::warning::Pull request #$NUMBER is merged, but its branch was not deleted."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Pull request #$NUMBER passed its checks but did not merge."
+          exit 1
